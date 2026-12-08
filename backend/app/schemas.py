@@ -101,31 +101,55 @@ class TelegramLinkOut(BaseModel):
 # --- Reminder --------------------------------------------------------------------
 
 
+_DUE_AT_DESC = "Giờ cụ thể, bắt buộc có múi giờ. Không gửi kèm `date`."
+_DATE_DESC = "Reminder cả ngày (nhắc theo giờ mặc định trong cấu hình). Không gửi kèm `due_at`."
+_ONE_OF_ERROR = (
+    "send either due_at (a specific time, e.g. 2026-12-10T09:00:00+07:00) "
+    "or date (an all-day reminder, e.g. 2026-12-10), not both"
+)
+
+
 class ReminderCreate(BaseModel):
     """Gửi `due_at` (có múi giờ, vd 2026-12-10T09:00:00+07:00) HOẶC `date` (cả ngày)."""
 
+    # Swagger lấy ví dụ đầu tiên làm body mẫu: chỉ có due_at, không có date.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {"title": "Họp nhóm", "note": "Phòng 3", "due_at": "2026-12-10T09:00:00+07:00"},
+                {"title": "Sinh nhật mẹ", "date": "2026-12-20"},
+            ]
+        }
+    )
+
     title: str = Field(min_length=1, max_length=200)
     note: str | None = Field(default=None, max_length=5000)
-    due_at: AwareDatetime | None = None
-    date: Date | None = None
+    due_at: AwareDatetime | None = Field(default=None, description=_DUE_AT_DESC)
+    date: Date | None = Field(default=None, description=_DATE_DESC)
 
     @model_validator(mode="after")
     def _one_time_field(self) -> Self:
         if (self.due_at is None) == (self.date is None):
-            raise ValueError("provide exactly one of due_at or date")
+            raise ValueError(_ONE_OF_ERROR)
         return self
 
 
 class ReminderUpdate(BaseModel):
+    """Chỉ gửi các trường muốn đổi."""
+
+    model_config = ConfigDict(
+        json_schema_extra={"examples": [{"due_at": "2026-12-10T10:30:00+07:00"}]}
+    )
+
     title: str | None = Field(default=None, min_length=1, max_length=200)
     note: str | None = Field(default=None, max_length=5000)
-    due_at: AwareDatetime | None = None
-    date: Date | None = None
+    due_at: AwareDatetime | None = Field(default=None, description=_DUE_AT_DESC)
+    date: Date | None = Field(default=None, description=_DATE_DESC)
 
     @model_validator(mode="after")
     def _at_most_one_time_field(self) -> Self:
         if self.due_at is not None and self.date is not None:
-            raise ValueError("provide at most one of due_at or date")
+            raise ValueError(_ONE_OF_ERROR)
         return self
 
 
