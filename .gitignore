@@ -4,6 +4,8 @@ __pycache__/
 .venv/
 .pytest_cache/
 .ruff_cache/
+# Celery Beat ghi lịch chạy ra file khi chạy local
+celerybeat-schedule*
 
 # Env / secrets
 .env

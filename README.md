@@ -3,7 +3,7 @@
 Pet project để học DevOps. Phần business cố ý giữ đơn giản: một app nhắc việc.
 
 ```
- Web admin (React)      PWA người dùng (React)        ← Phase 0b / 0c (chưa làm)
+ Web admin (React)      PWA người dùng (React)        ← 0b xong, 0c chưa làm
          └──────────┬──────────┘
               ┌─────▼─────┐
               │ API       │  FastAPI
@@ -57,6 +57,22 @@ API docs (Swagger): http://localhost:8000/docs
 3. `POST /me/reminders` với `{"title": "Thử", "due_at": "<1 phút nữa, có múi giờ>"}`.
 4. Chờ tối đa 30 giây sau giờ hẹn: tin nhắn sẽ tới Telegram.
 
+**5. Web admin** (cần Node 20+)
+
+```bash
+cd web/admin
+npm install
+npm run dev               # http://localhost:5173, đăng nhập bằng tài khoản admin
+```
+
+Web admin gọi API qua đường dẫn `/api`: Vite proxy `/api/*` → `http://localhost:8000/*`
+(đổi bằng biến `API_PROXY_TARGET`). Nhờ vậy trình duyệt chỉ thấy một origin, không cần CORS;
+khi deploy, reverse proxy (nginx/Caddy) sẽ làm đúng việc này.
+
+Chức năng: quản lý user (tìm/lọc, tạo, đổi role, khoá/mở, đặt lại mật khẩu, xoá mềm),
+cấu hình mặc định, cấu hình riêng từng user (tick "Ghi đè"), gửi thông báo thử,
+xem log thông báo và audit log.
+
 ## Telegram bot
 
 1. Trên Telegram, nhắn cho **@BotFather** → `/newbot` → đặt tên.
@@ -69,6 +85,10 @@ cd backend
 uv run pytest            # cần Postgres đang chạy (dùng DB riêng: reminder_test)
 uv run ruff check .
 uv run ruff format --check .
+
+cd web/admin
+npm run lint             # oxlint
+npm run build            # kiểm tra kiểu TypeScript + build
 ```
 
 ## Ghi chú thiết kế
@@ -108,5 +128,11 @@ backend/
     cli.py             create-admin, seed-defaults
   alembic/             migration
   tests/
+web/admin/
+  src/
+    api.ts             gọi API, lưu token, tự refresh khi gặp 401
+    auth.tsx           đăng nhập/đăng xuất, chỉ cho admin vào
+    pages/             người dùng, chi tiết user, cấu hình, log thông báo, audit log
+    components/        SettingsForm (dùng chung cho mặc định và từng user), Pager
 compose.dev.yml        Postgres + Redis cho môi trường dev
 ```
