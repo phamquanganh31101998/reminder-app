@@ -1,6 +1,6 @@
 # Chỉ chạy các dịch vụ hạ tầng (Postgres, Redis) cho môi trường dev.
-# Bản thân app (api, worker, beat, bot) chạy trực tiếp trên máy ở Phase 0;
-# đóng gói Docker toàn bộ là việc của Phase 1.
+# Bản thân app (api, worker, beat, bot) chạy trực tiếp trên máy khi đang code.
+# Muốn chạy cả stack bằng Docker thì dùng compose.yml.
 #
 #   docker compose -f compose.dev.yml up -d
 name: reminder-app

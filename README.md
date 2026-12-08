@@ -3,7 +3,7 @@
 Pet project để học DevOps. Phần business cố ý giữ đơn giản: một app nhắc việc.
 
 ```
- Web admin (React)      PWA người dùng (React)        ← 0b xong, 0c chưa làm
+ Web admin (nginx)      PWA người dùng (React)        ← 0b xong, 0c chưa làm
          └──────────┬──────────┘
               ┌─────▼─────┐
               │ API       │  FastAPI
@@ -18,7 +18,55 @@ Pet project để học DevOps. Phần business cố ý giữ đơn giản: mộ
           └───────────────┘      └──────────────┘
 ```
 
+## Chạy toàn bộ bằng Docker (Phase 1)
+
+Chỉ cần Docker. Mọi thứ (Postgres, Redis, API, worker, beat, bot, web admin) chạy bằng một lệnh:
+
+```bash
+cp .env.example .env          # điền POSTGRES_PASSWORD, JWT_SECRET (openssl rand -hex 32), Telegram
+docker compose up -d --build
+docker compose run --rm migrate python -m app.cli create-admin --email you@example.com
+```
+
+- Web admin: http://localhost:8080 (đổi cổng bằng `ADMIN_PORT` trong `.env`)
+- Swagger: http://localhost:8080/api/docs
+
+| Service | Image | Vai trò |
+|---|---|---|
+| `postgres`, `redis` | chính thức | không mở cổng ra ngoài |
+| `migrate` | backend | chạy 1 lần: `alembic upgrade head` + `seed-defaults`, rồi thoát |
+| `api` | backend | FastAPI, healthcheck gọi `/readyz` |
+| `worker` | backend | Celery worker, scale được: `--scale worker=3` |
+| `beat` | backend | Celery beat, **chỉ 1 bản** |
+| `bot` | backend | Telegram bot (long polling, chỉ 1 bản cho mỗi token) |
+| `admin` | web/admin | nginx: phục vụ React + chuyển `/api/*` sang `api` |
+
+Thứ tự khởi động được đảm bảo bằng `depends_on`: Postgres healthy → `migrate` chạy xong →
+api/worker/beat/bot → api healthy → admin.
+
+Lệnh hay dùng:
+
+```bash
+docker compose ps                     # trạng thái + health
+docker compose logs -f worker         # xem log
+docker compose up -d --build api      # build lại và chạy lại 1 service
+docker compose down                   # dừng (giữ dữ liệu)
+docker compose down -v                # dừng và XOÁ dữ liệu Postgres
+```
+
+**Build cho Oracle Cloud (ARM)** — máy build là amd64 hay arm64 đều build được cả hai:
+
+```bash
+docker buildx create --name multiarch --driver docker-container   # 1 lần
+docker buildx build --builder multiarch --platform linux/amd64,linux/arm64 -t <image> ./backend
+```
+
+> Đang chạy bot ở máy (`python -m app.bot`) thì đừng chạy service `bot` cùng lúc: một token
+> chỉ cho 1 tiến trình long polling (Telegram báo 409 Conflict).
+
 ## Chạy ở local (Phase 0)
+
+Cách này dùng khi đang code: chạy code trực tiếp trên máy, chỉ Postgres + Redis chạy bằng Docker.
 
 Cần có: Docker, [uv](https://docs.astral.sh/uv/).
 
@@ -128,11 +176,16 @@ backend/
     cli.py             create-admin, seed-defaults
   alembic/             migration
   tests/
+  Dockerfile           multi-stage, user không phải root; 1 image cho api/worker/beat/bot/migrate
 web/admin/
   src/
     api.ts             gọi API, lưu token, tự refresh khi gặp 401
     auth.tsx           đăng nhập/đăng xuất, chỉ cho admin vào
     pages/             người dùng, chi tiết user, cấu hình, log thông báo, audit log
     components/        SettingsForm (dùng chung cho mặc định và từng user), Pager
-compose.dev.yml        Postgres + Redis cho môi trường dev
+  Dockerfile           build React → nginx-unprivileged
+  nginx.conf           phục vụ file tĩnh + proxy /api
+compose.yml            toàn bộ stack bằng Docker (Phase 1)
+compose.dev.yml        chỉ Postgres + Redis, dùng khi code ở máy
+.env.example           biến cho compose.yml
 ```

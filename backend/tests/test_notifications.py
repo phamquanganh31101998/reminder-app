@@ -195,3 +195,12 @@ def test_telegram_link_code_expires(db, alice):
     db.commit()
     assert telegram.link_chat(db, "old", "1")[0] == telegram.LinkResult.INVALID
     assert telegram.link_chat(db, "does-not-exist", "1")[0] == telegram.LinkResult.INVALID
+
+
+def test_httpx_request_logs_are_silenced_to_protect_bot_token():
+    # httpx log URL ở mức INFO, mà URL Telegram chứa bot token.
+    import logging
+
+    import app.telegram  # noqa: F401  (import để chạy phần cấu hình logger)
+
+    assert logging.getLogger("httpx").getEffectiveLevel() >= logging.WARNING

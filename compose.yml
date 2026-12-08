@@ -1,0 +1,124 @@
+# Toàn bộ stack chạy bằng Docker (Phase 1):
+#
+#   cp .env.example .env        # rồi điền giá trị
+#   docker compose up -d --build
+#   docker compose run --rm migrate python -m app.cli create-admin --email you@example.com
+#
+# Web admin: http://localhost:8080   ·   Swagger: http://localhost:8080/api/docs
+#
+# compose.dev.yml (chỉ Postgres + Redis cho lúc code ở máy) vẫn giữ nguyên, hai file độc lập:
+# khác tên project nên khác container, khác volume.
+name: reminder-stack
+
+# Phần dùng chung cho mọi service chạy image backend (YAML anchor, gọi lại bằng <<: *backend).
+x-backend: &backend
+  image: ${BACKEND_IMAGE:-reminder-backend:local}
+  build: ./backend
+  restart: unless-stopped
+  environment:
+    DATABASE_URL: postgresql+psycopg://reminder:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/reminder
+    REDIS_URL: redis://redis:6379/0
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+    TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+    # Web admin và API cùng origin (qua nginx), nên không cần CORS cho trình duyệt.
+    CORS_ORIGINS: '[]'
+
+# Chỉ chạy tiếp khi DB đã có schema mới nhất.
+x-after-migrate: &after-migrate
+  migrate:
+    condition: service_completed_successfully
+  redis:
+    condition: service_healthy
+
+services:
+  # --- Hạ tầng ---------------------------------------------------------------------------
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: reminder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: reminder
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U reminder -d reminder"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Không mở cổng ra ngoài: chỉ các container trong mạng của stack mới gọi được.
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Redis chỉ chở job, mất cũng không sao (Postgres là nguồn sự thật) → tắt lưu xuống đĩa.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # --- Backend ---------------------------------------------------------------------------
+  migrate:
+    # Chạy 1 lần rồi thoát: cập nhật schema + ghi cấu hình mặc định (chạy lại vẫn an toàn).
+    <<: *backend
+    restart: "no"
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli seed-defaults"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *backend
+    # --root-path /api: API nằm sau nginx ở /api, để Swagger (/api/docs) tìm đúng openapi.json.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000",
+              "--root-path", "/api", "--proxy-headers", "--forwarded-allow-ips", "*"]
+    depends_on: *after-migrate
+    healthcheck:
+      # Image slim không có curl → dùng Python gọi /readyz (kiểm tra cả DB lẫn Redis).
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
+    depends_on: *after-migrate
+    # Scale được:  docker compose up -d --scale worker=3
+
+  beat:
+    <<: *backend
+    # File lịch của beat để ở /tmp (user "app" không có quyền ghi vào /app).
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=info",
+              "--schedule", "/tmp/celerybeat-schedule"]
+    depends_on: *after-migrate
+    # KHÔNG scale beat: 2 bản beat = mỗi reminder bị quét 2 lần.
+
+  bot:
+    <<: *backend
+    command: ["python", "-m", "app.bot"]
+    depends_on: *after-migrate
+    # Bot long poll 25s/lượt và chỉ thoát sau khi xong lượt đang chờ. Docker mặc định chỉ đợi
+    # 10s sau SIGTERM rồi SIGKILL → cho thêm thời gian để tắt êm.
+    stop_grace_period: 35s
+    # Chỉ được 1 tiến trình long polling cho mỗi bot token. Nếu đang chạy bot ở máy
+    # (python -m app.bot) thì Telegram báo lỗi 409 Conflict: tắt một trong hai.
+
+  # --- Web admin -------------------------------------------------------------------------
+  admin:
+    image: ${ADMIN_IMAGE:-reminder-admin:local}
+    build: ./web/admin
+    restart: unless-stopped
+    ports:
+      - "${ADMIN_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:

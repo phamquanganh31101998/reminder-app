@@ -1,0 +1,13 @@
+# Chỉ gửi vào build những gì image cần. Đặc biệt KHÔNG gửi .env (chứa secret).
+.env
+*.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+celerybeat-schedule*
+tests/
+scripts/
+Dockerfile
+.dockerignore

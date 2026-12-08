@@ -1,5 +1,6 @@
 """Gọi Telegram Bot API trực tiếp qua HTTP (không cần thư viện bot riêng)."""
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from enum import Enum
@@ -12,6 +13,11 @@ from app.config import get_settings
 from app.models import CHANNEL_TELEGRAM, NotificationChannel, TelegramLinkCode, User
 
 API_BASE = "https://api.telegram.org"
+
+# URL của Bot API chứa token (/bot<TOKEN>/method). httpx ghi log mọi request ở mức INFO
+# kèm URL đầy đủ → token lộ ra log (terminal, docker logs, sau này cả Loki).
+# Chỉ để httpx ghi từ WARNING trở lên.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class TelegramError(Exception):
