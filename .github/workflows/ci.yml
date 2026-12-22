@@ -1,0 +1,221 @@
+# CI: PR → lint, test, build thử image + quét lỗ hổng (chỉ phần có thay đổi).
+#     master → chạy tất cả, rồi đẩy image đa kiến trúc lên GHCR.
+#
+# Action được ghim theo commit SHA: tag (v7) có thể bị trỏ sang code khác, SHA thì không.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+# Mặc định chỉ đọc code. Job nào cần thêm quyền thì tự khai báo (xem `publish`).
+permissions:
+  contents: read
+
+# Push thêm commit vào PR thì huỷ lượt chạy cũ. Trên master thì không huỷ, để commit nào cũng có image.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Tìm phần nào có thay đổi. Kết quả là chuỗi 'true'/'false' và danh sách JSON cho matrix.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      web: ${{ steps.detect.outputs.web }}
+      images: ${{ steps.detect.outputs.images }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Với PR, GitHub checkout commit merge thử; cha thứ nhất (HEAD^1) là master.
+          fetch-depth: 2
+          persist-credentials: false
+      - id: detect
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only HEAD^1 HEAD)
+          else
+            files=.github/workflows/ci.yml   # master: chạy tất cả
+          fi
+          echo "$files"
+          changed() { grep -qE "^($1|\.github/workflows/)" <<<"$files"; }
+
+          backend=false; web=(); images=()
+          if changed backend/;   then backend=true; images+=(backend); fi
+          if changed web/admin/; then web+=(admin); images+=(admin); fi
+          if changed web/app/;   then web+=(app);   images+=(app); fi
+
+          json() { jq -cn '$ARGS.positional' --args "$@"; }
+          {
+            echo "backend=$backend"
+            echo "web=$(json "${web[@]}")"
+            echo "images=$(json "${images[@]}")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  backend:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    # Service container: GitHub bật Postgres/Redis cạnh job, chờ healthy rồi mới chạy các bước.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: reminder
+          POSTGRES_PASSWORD: reminder
+          POSTGRES_DB: reminder_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U reminder -d reminder_test"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.x"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        project: ${{ fromJSON(needs.changes.outputs.web) }}
+    defaults:
+      run:
+        working-directory: web/${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/${{ matrix.project }}/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  # Build image amd64 ngay trên runner (không đẩy đi đâu) rồi quét lỗ hổng.
+  image:
+    needs: changes
+    if: needs.changes.outputs.images != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(needs.changes.outputs.images) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.name == 'backend' && 'backend' || format('web/{0}', matrix.name) }}
+          load: true
+          tags: scan/${{ matrix.name }}:ci
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,scope=${{ matrix.name }},mode=max
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: scan/${{ matrix.name }}:ci
+          severity: CRITICAL
+          # Chỉ chặn lỗi đã có bản vá; lỗi chưa có bản vá thì chặn cũng không sửa được.
+          ignore-unfixed: true
+          exit-code: "1"
+
+  # Job "cổng": luật bảo vệ nhánh chỉ cần bắt buộc đúng job này. Nếu bắt buộc thẳng từng job
+  # thì phải sửa luật mỗi lần thêm/đổi tên job. Job bị bỏ qua (không có thay đổi) tính là đạt.
+  ci-ok:
+    needs: [changes, backend, web, image]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CHANGES: ${{ needs.changes.result }}
+        run: |
+          echo "changes backend web image = $RESULTS"
+          [ "$CHANGES" = success ] || exit 1
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) exit 1 ;; esac
+          done
+
+  # Chỉ chạy trên master, sau khi mọi thứ đã xanh.
+  publish:
+    needs: ci-ok
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: backend, context: backend }
+          - { name: admin, context: web/admin }
+          - { name: app, context: web/app }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # QEMU giả lập arm64 để build image cho VPS Oracle ARM trên runner amd64.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.name }}
+          # sha-<commit đầy đủ>: không bao giờ đổi, dùng để deploy/rollback. latest: tiện chạy thử.
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: |
+            type=gha,scope=${{ matrix.name }}
+            type=gha,scope=${{ matrix.name }}-multi
+          cache-to: type=gha,scope=${{ matrix.name }}-multi,mode=max
