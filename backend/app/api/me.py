@@ -3,14 +3,16 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
-from app import user_settings
+from app import user_settings, webpush
 from app.config import get_settings
 from app.db import get_db
 from app.deps import get_current_user
 from app.models import (
+    CHANNEL_WEBPUSH,
     REMINDER_PENDING,
     REMINDER_QUEUED,
     NotificationChannel,
@@ -27,7 +29,11 @@ from app.schemas import (
     ReminderUpdate,
     SettingsOut,
     TelegramLinkOut,
+    TestNotificationIn,
     UserOut,
+    WebPushConfigOut,
+    WebPushSubscriptionIn,
+    WebPushUnsubscribeIn,
 )
 
 router = APIRouter(prefix="/me", tags=["me"])
@@ -74,6 +80,9 @@ def patch_my_settings(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> SettingsOut:
+    # Giới hạn số reminder là để bảo vệ hệ thống: chỉ admin được đổi, user không tự nâng được.
+    if "max_reminders" in body.model_fields_set:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "max_reminders can only be changed by admin")
     user_settings.apply_user_patch(db, user.id, body)
     user_settings.recompute_fire_times(db, [user.id])
     db.commit()
@@ -119,6 +128,92 @@ def create_telegram_link(
         else None
     )
     return TelegramLinkOut(code=code, url=url, expires_at=expires_at)
+
+
+# --- Web Push (PWA) -------------------------------------------------------------
+
+
+def _webpush_channels_with_endpoint(endpoint: str):
+    # address là JSON dạng chuỗi → ép sang JSONB để so sánh đúng trường endpoint.
+    return select(NotificationChannel).where(
+        NotificationChannel.type == CHANNEL_WEBPUSH,
+        NotificationChannel.address.cast(JSONB)["endpoint"].astext == endpoint,
+    )
+
+
+@router.get("/webpush/config", response_model=WebPushConfigOut)
+def get_webpush_config(_: User = Depends(get_current_user)) -> WebPushConfigOut:
+    public_key = get_settings().vapid_public_key
+    if not public_key:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Web Push is not configured")
+    return WebPushConfigOut(public_key=public_key)
+
+
+@router.post(
+    "/webpush/subscriptions", response_model=ChannelOut, status_code=status.HTTP_201_CREATED
+)
+def subscribe_webpush(
+    body: WebPushSubscriptionIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> NotificationChannel:
+    """Lưu subscription của thiết bị này. Gọi lại nhiều lần vẫn an toàn."""
+    if not webpush.is_allowed_endpoint(body.endpoint):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Unsupported push endpoint")
+
+    # Một thiết bị (endpoint) chỉ thuộc về 1 user: thiết bị đổi tài khoản, hoặc trình duyệt
+    # cấp lại keys mới cho cùng endpoint → xoá bản cũ rồi lưu bản mới.
+    for old in db.scalars(_webpush_channels_with_endpoint(body.endpoint)):
+        db.delete(old)
+    db.flush()
+
+    channel = NotificationChannel(
+        user_id=user.id,
+        type=CHANNEL_WEBPUSH,
+        address=webpush.subscription_address(body.endpoint, body.keys.p256dh, body.keys.auth),
+        # Có subscription nghĩa là user đã cho phép thông báo trên thiết bị này.
+        verified_at=datetime.now(UTC),
+    )
+    db.add(channel)
+    db.commit()
+    return channel
+
+
+@router.delete("/webpush/subscriptions", status_code=status.HTTP_204_NO_CONTENT)
+def unsubscribe_webpush(
+    body: WebPushUnsubscribeIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    for channel in db.scalars(
+        _webpush_channels_with_endpoint(body.endpoint).where(NotificationChannel.user_id == user.id)
+    ):
+        db.delete(channel)
+    db.commit()
+
+
+@router.post("/test-notification", status_code=status.HTTP_202_ACCEPTED)
+def send_my_test_notification(
+    body: TestNotificationIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """User tự gửi thông báo thử tới mọi kênh của mình (kiểm tra đã bật thông báo đúng chưa)."""
+    has_channel = db.scalar(
+        select(
+            exists().where(
+                NotificationChannel.user_id == user.id,
+                NotificationChannel.verified_at.is_not(None),
+            )
+        )
+    )
+    if not has_channel:
+        raise HTTPException(status.HTTP_409_CONFLICT, "No notification channel yet")
+
+    from app.worker.tasks import send_test_notification as task
+
+    task.delay(str(user.id), body.message)
+    return {"queued": True}
 
 
 # --- Reminders -------------------------------------------------------------------

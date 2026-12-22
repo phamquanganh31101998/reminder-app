@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     telegram_bot_username: str | None = None
     telegram_link_code_minutes: int = 10
 
+    # Web Push (PWA). Tạo cặp khoá:  python -m app.cli gen-vapid
+    # Không cấu hình thì API vẫn chạy, chỉ là không bật được thông báo trên PWA.
+    vapid_public_key: str | None = None
+    vapid_private_key: str | None = None
+    # Push service (nhất là Apple) yêu cầu "sub" là mailto: hoặc https: của người vận hành.
+    vapid_subject: str = "mailto:admin@example.com"
+
 
 @lru_cache
 def get_settings() -> Settings:

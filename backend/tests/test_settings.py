@@ -114,3 +114,14 @@ def test_timezone_change_moves_all_day_reminder_time(client, alice_auth):
     # Vẫn nhắc lúc 08:00 ngày 15/01, nhưng theo giờ Tokyo (UTC+9).
     expected = datetime.fromisoformat("2030-01-15T08:00:00+09:00")
     assert datetime.fromisoformat(updated["fire_at"]) == expected
+
+
+def test_user_cannot_raise_own_reminder_limit(client, alice_auth, admin_auth, alice):
+    r = client.patch("/me/settings", json={"max_reminders": 9999}, headers=alice_auth)
+    assert r.status_code == 403
+    # Admin thì được.
+    r = client.patch(
+        f"/admin/users/{alice.id}/settings", json={"max_reminders": 500}, headers=admin_auth
+    )
+    assert r.status_code == 200
+    assert r.json()["effective"]["max_reminders"] == 500

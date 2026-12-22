@@ -4,6 +4,7 @@
 #   docker compose up -d --build
 #   docker compose run --rm migrate python -m app.cli create-admin --email you@example.com
 #
+# App người dùng (PWA): http://localhost:8081
 # Web admin: http://localhost:8080   ·   Swagger: http://localhost:8080/api/docs
 #
 # compose.dev.yml (chỉ Postgres + Redis cho lúc code ở máy) vẫn giữ nguyên, hai file độc lập:
@@ -21,6 +22,9 @@ x-backend: &backend
     JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
     TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+    VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+    VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+    VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@example.com}
     # Web admin và API cùng origin (qua nginx), nên không cần CORS cho trình duyệt.
     CORS_ORIGINS: '[]'
 
@@ -116,6 +120,17 @@ services:
     restart: unless-stopped
     ports:
       - "${ADMIN_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # --- App người dùng (PWA) ----------------------------------------------------------------
+  app:
+    image: ${APP_IMAGE:-reminder-app:local}
+    build: ./web/app
+    restart: unless-stopped
+    ports:
+      - "${APP_PORT:-8081}:8080"
     depends_on:
       api:
         condition: service_healthy

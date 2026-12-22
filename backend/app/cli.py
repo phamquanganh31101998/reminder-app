@@ -67,16 +67,29 @@ def seed_defaults() -> int:
     return 0
 
 
+def gen_vapid() -> int:
+    """In ra cặp khoá VAPID cho Web Push. Chép vào .env; KHÔNG commit khoá bí mật."""
+    from app.webpush import generate_vapid_keys
+
+    public_key, private_key = generate_vapid_keys()
+    print(f"VAPID_PUBLIC_KEY={public_key}")
+    print(f"VAPID_PRIVATE_KEY={private_key}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
     p_admin = sub.add_parser("create-admin", help="Tạo (hoặc cập nhật) tài khoản admin")
     p_admin.add_argument("--email", required=True)
     sub.add_parser("seed-defaults", help="Ghi cấu hình mặc định vào DB")
+    sub.add_parser("gen-vapid", help="Tạo cặp khoá VAPID cho Web Push")
 
     args = parser.parse_args()
     if args.command == "create-admin":
         return create_admin(args.email)
+    if args.command == "gen-vapid":
+        return gen_vapid()
     return seed_defaults()
 
 

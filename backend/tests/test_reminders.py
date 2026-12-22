@@ -57,8 +57,12 @@ def test_user_cannot_access_other_users_reminder(client, alice_auth, bob_auth):
     assert r.json()["title"] == "Uống nước"
 
 
-def test_max_reminders_limit(client, alice_auth):
-    client.patch("/me/settings", json={"max_reminders": 2}, headers=alice_auth)
+def test_max_reminders_limit(client, alice_auth, alice, admin_auth):
+    # Giới hạn do admin đặt (user không tự đổi được, xem test_settings).
+    r = client.patch(
+        f"/admin/users/{alice.id}/settings", json={"max_reminders": 2}, headers=admin_auth
+    )
+    assert r.status_code == 200
     assert _create(client, alice_auth, date="2030-01-15").status_code == 201
     assert _create(client, alice_auth, date="2030-01-16").status_code == 201
     assert _create(client, alice_auth, date="2030-01-17").status_code == 409

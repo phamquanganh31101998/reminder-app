@@ -3,32 +3,35 @@
 Pet project để học DevOps. Phần business cố ý giữ đơn giản: một app nhắc việc.
 
 ```
- Web admin (nginx)      PWA người dùng (React)        ← 0b xong, 0c chưa làm
-         └──────────┬──────────┘
-              ┌─────▼─────┐
-              │ API       │  FastAPI
-              └──┬─────┬──┘
-                 │     │
-          ┌──────▼─┐ ┌─▼─────┐   ┌─────────────┐
-          │Postgres│ │ Redis │◄──┤ Celery Beat │  quét reminder đến hạn mỗi 30s (CHỈ 1 bản)
-          └───▲────┘ └─┬─────┘   └─────────────┘
-              │        │
-          ┌───┴────────▼──┐      ┌──────────────┐
-          │ Celery worker │─────►│ Telegram API │◄── Telegram bot (liên kết tài khoản)
-          └───────────────┘      └──────────────┘
+ Web admin (React/nginx)     PWA người dùng (React/nginx) ◄──── Push service
+         └─────────────┬─────────────┘                      (Apple / Google)
+                 ┌─────▼─────┐                                     ▲
+                 │ API       │  FastAPI                            │ Web Push
+                 └──┬─────┬──┘                                     │
+                    │     │                                        │
+             ┌──────▼─┐ ┌─▼─────┐   ┌─────────────┐                │
+             │Postgres│ │ Redis │◄──┤ Celery Beat │  quét mỗi 30s (CHỈ 1 bản)
+             └───▲────┘ └─┬─────┘   └─────────────┘                │
+                 │        │                                        │
+             ┌───┴────────▼──┐      ┌──────────────┐               │
+             │ Celery worker │─────►│ Telegram API │◄── bot        │
+             │               │──────┴──────────────┴───────────────┘
+             └───────────────┘
 ```
 
 ## Chạy toàn bộ bằng Docker (Phase 1)
 
-Chỉ cần Docker. Mọi thứ (Postgres, Redis, API, worker, beat, bot, web admin) chạy bằng một lệnh:
+Chỉ cần Docker. Mọi thứ (Postgres, Redis, API, worker, beat, bot, web admin, PWA) chạy bằng một lệnh:
 
 ```bash
 cp .env.example .env          # điền POSTGRES_PASSWORD, JWT_SECRET (openssl rand -hex 32), Telegram
+docker compose run --rm --no-deps migrate python -m app.cli gen-vapid   # chép 2 dòng vào .env
 docker compose up -d --build
 docker compose run --rm migrate python -m app.cli create-admin --email you@example.com
 ```
 
-- Web admin: http://localhost:8080 (đổi cổng bằng `ADMIN_PORT` trong `.env`)
+- App người dùng (PWA): http://localhost:8081 (`APP_PORT`)
+- Web admin: http://localhost:8080 (`ADMIN_PORT`)
 - Swagger: http://localhost:8080/api/docs
 
 | Service | Image | Vai trò |
@@ -40,9 +43,10 @@ docker compose run --rm migrate python -m app.cli create-admin --email you@examp
 | `beat` | backend | Celery beat, **chỉ 1 bản** |
 | `bot` | backend | Telegram bot (long polling, chỉ 1 bản cho mỗi token) |
 | `admin` | web/admin | nginx: phục vụ React + chuyển `/api/*` sang `api` |
+| `app` | web/app | PWA người dùng, nginx giống `admin` |
 
 Thứ tự khởi động được đảm bảo bằng `depends_on`: Postgres healthy → `migrate` chạy xong →
-api/worker/beat/bot → api healthy → admin.
+api/worker/beat/bot → api healthy → admin, app.
 
 Lệnh hay dùng:
 
@@ -63,6 +67,37 @@ docker buildx build --builder multiarch --platform linux/amd64,linux/arm64 -t <i
 
 > Đang chạy bot ở máy (`python -m app.bot`) thì đừng chạy service `bot` cùng lúc: một token
 > chỉ cho 1 tiến trình long polling (Telegram báo 409 Conflict).
+
+## Cài app lên iPhone (Phase 0c)
+
+App người dùng là **PWA**: trang web cài được ra màn hình chính, chạy toàn màn hình và nhận
+thông báo đẩy (Web Push) như app thật. Không cần Xcode hay tài khoản Apple Developer.
+
+Điều kiện của iOS: **iOS 16.4+**, **HTTPS**, và app phải được **thêm vào màn hình chính**
+(mở bằng tab Safari thường thì không có push). iPhone không mở được `localhost` của máy tính,
+nên trước khi có domain thật (Phase 3) ta mượn một **tunnel** HTTPS công khai trỏ về máy:
+
+```bash
+brew install cloudflared                              # 1 lần
+cloudflared tunnel --url http://localhost:8081        # in ra https://<tên-ngẫu-nhiên>.trycloudflare.com
+```
+
+(Hoặc `ngrok http 8081`. ngrok bản miễn phí hiện thêm 1 trang cảnh báo trước khi vào app.)
+
+Trên iPhone:
+
+1. Mở link `https://….trycloudflare.com` bằng **Safari**, đăng ký/đăng nhập.
+2. Bấm **Chia sẻ** → **Thêm vào MH chính**.
+3. Mở app **Reminder** từ icon vừa thêm → **Cài đặt** → **Bật** thông báo → **Cho phép**.
+4. Bấm **Gửi thử**: thông báo hiện ra, kể cả khi đã đóng app hay khoá màn hình.
+
+Lưu ý:
+
+- `VAPID_SUBJECT` trong `.env` nên là email thật của bạn (`mailto:...`): Apple từ chối push
+  nếu giá trị này không hợp lệ.
+- Mỗi lần chạy `cloudflared` là một địa chỉ mới = một "app" mới với iPhone: phải thêm lại vào
+  màn hình chính và bật lại thông báo. Phase 3 (domain + HTTPS thật) sẽ hết chuyện này.
+- Đừng đổi cặp khoá VAPID sau khi đã dùng: mọi thiết bị đang bật thông báo sẽ phải bật lại.
 
 ## Chạy ở local (Phase 0)
 
@@ -105,12 +140,16 @@ API docs (Swagger): http://localhost:8000/docs
 3. `POST /me/reminders` với `{"title": "Thử", "due_at": "<1 phút nữa, có múi giờ>"}`.
 4. Chờ tối đa 30 giây sau giờ hẹn: tin nhắn sẽ tới Telegram.
 
-**5. Web admin** (cần Node 20+)
+**5. Web admin và PWA** (cần Node 20+)
 
 ```bash
 cd web/admin
 npm install
 npm run dev               # http://localhost:5173, đăng nhập bằng tài khoản admin
+
+cd web/app                # terminal khác
+npm install
+npm run dev               # http://localhost:5174, app người dùng
 ```
 
 Web admin gọi API qua đường dẫn `/api`: Vite proxy `/api/*` → `http://localhost:8000/*`
@@ -134,7 +173,7 @@ uv run pytest            # cần Postgres đang chạy (dùng DB riêng: reminde
 uv run ruff check .
 uv run ruff format --check .
 
-cd web/admin
+cd web/admin             # (tương tự cho web/app)
 npm run lint             # oxlint
 npm run build            # kiểm tra kiểu TypeScript + build
 ```
@@ -158,6 +197,11 @@ npm run build            # kiểm tra kiểu TypeScript + build
   của user đó bị thu hồi.
 - **Admin chỉ thấy số lượng** reminder của user, không thấy nội dung.
 - **Mọi hành động admin** được ghi vào `audit_logs`.
+- **Web Push:** subscription của mỗi thiết bị lưu ở `notification_channels` (type `webpush`).
+  Server chỉ gửi tới endpoint của push service thật (Apple, Google, Mozilla, Microsoft),
+  chặn SSRF. Push service trả 404/410 (user gỡ app, tắt quyền) thì kênh bị xoá luôn.
+  Một thiết bị chỉ thuộc 1 tài khoản: đăng nhập tài khoản khác thì subscription chuyển sang.
+- **User không tự nâng được giới hạn** `max_reminders`: chỉ admin đổi được.
 
 ## Cấu trúc thư mục
 
@@ -171,9 +215,10 @@ backend/
     user_settings.py   cấu hình mặc định/ghi đè + tính fire_at
     notifications.py   quét reminder đến hạn, gửi, retry, log
     telegram.py        gọi Telegram Bot API, liên kết tài khoản
+    webpush.py         gửi Web Push (VAPID, mã hoá), kiểm tra endpoint
     worker/            Celery app + tasks
     bot.py             tiến trình Telegram bot (long polling)
-    cli.py             create-admin, seed-defaults
+    cli.py             create-admin, seed-defaults, gen-vapid
   alembic/             migration
   tests/
   Dockerfile           multi-stage, user không phải root; 1 image cho api/worker/beat/bot/migrate
@@ -185,6 +230,10 @@ web/admin/
     components/        SettingsForm (dùng chung cho mặc định và từng user), Pager
   Dockerfile           build React → nginx-unprivileged
   nginx.conf           phục vụ file tĩnh + proxy /api
+web/app/               PWA người dùng (cấu trúc giống web/admin)
+  public/sw.js         service worker: nhận push, hiện thông báo
+  public/manifest.webmanifest
+  src/push.ts          xin quyền, subscribe, gửi subscription lên API
 compose.yml            toàn bộ stack bằng Docker (Phase 1)
 compose.dev.yml        chỉ Postgres + Redis, dùng khi code ở máy
 .env.example           biến cho compose.yml

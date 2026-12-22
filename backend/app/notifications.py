@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.models import (
     CHANNEL_TELEGRAM,
+    CHANNEL_WEBPUSH,
     REMINDER_FAILED,
     REMINDER_PENDING,
     REMINDER_QUEUED,
@@ -30,6 +31,7 @@ from app.models import (
     Reminder,
     User,
 )
+from app.webpush import SubscriptionGone
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +40,9 @@ Sender = Callable[[str, str], None]
 
 
 def default_senders() -> dict[str, Sender]:
-    from app import telegram
+    from app import telegram, webpush
 
-    return {CHANNEL_TELEGRAM: telegram.send_message}
-    # Phase 0c sẽ thêm: CHANNEL_WEBPUSH: webpush.send
+    return {CHANNEL_TELEGRAM: telegram.send_message, CHANNEL_WEBPUSH: webpush.send}
 
 
 @dataclass
@@ -94,6 +95,10 @@ def send_to_user(
         else:
             try:
                 sender(channel.address, text)
+            except SubscriptionGone as exc:
+                # Thiết bị đã gỡ app / tắt quyền: xoá kênh để lần sau không gửi vô ích nữa.
+                error = f"{exc} (channel removed)"
+                db.delete(channel)
             except Exception as exc:  # lỗi mạng, bot bị chặn...: ghi log, không làm sập worker
                 error = str(exc)[:500] or exc.__class__.__name__
 

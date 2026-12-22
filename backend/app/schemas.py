@@ -98,6 +98,26 @@ class TelegramLinkOut(BaseModel):
     expires_at: datetime
 
 
+class WebPushConfigOut(BaseModel):
+    public_key: str  # applicationServerKey cho pushManager.subscribe()
+
+
+class WebPushKeys(BaseModel):
+    p256dh: str = Field(min_length=1, max_length=200)
+    auth: str = Field(min_length=1, max_length=100)
+
+
+class WebPushSubscriptionIn(BaseModel):
+    """Đúng dạng `PushSubscription.toJSON()` trình duyệt trả về."""
+
+    endpoint: str = Field(min_length=1, max_length=1000)
+    keys: WebPushKeys
+
+
+class WebPushUnsubscribeIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=1000)
+
+
 # --- Reminder --------------------------------------------------------------------
 
 
