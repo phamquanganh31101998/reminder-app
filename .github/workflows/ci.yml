@@ -141,6 +141,7 @@ jobs:
         with:
           context: ${{ matrix.name == 'backend' && 'backend' || format('web/{0}', matrix.name) }}
           load: true
+          no-cache-filters: runtime   # luôn lấy bản vá mới của image nền
           tags: scan/${{ matrix.name }}:ci
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,scope=${{ matrix.name }},mode=max
@@ -212,6 +213,7 @@ jobs:
         with:
           context: ${{ matrix.context }}
           platforms: linux/amd64,linux/arm64
+          no-cache-filters: runtime   # luôn lấy bản vá mới của image nền
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
