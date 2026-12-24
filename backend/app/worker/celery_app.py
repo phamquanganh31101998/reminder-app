@@ -4,9 +4,10 @@ Chạy worker:  celery -A app.worker.celery_app worker --loglevel=info
 Chạy beat:    celery -A app.worker.celery_app beat --loglevel=info   (CHỈ 1 bản!)
 """
 
-from celery import Celery
+from celery import Celery, signals
 
 from app.config import get_settings
+from app.logs import setup_logging
 
 settings = get_settings()
 
@@ -25,6 +26,9 @@ celery_app.conf.update(
     # Mỗi worker process chỉ giữ trước 1 task: task chia đều hơn khi scale nhiều worker.
     worker_prefetch_multiplier=1,
     broker_connection_retry_on_startup=True,
+    # Phát sự kiện task (nhận, xong, lỗi) để app.exporter đếm.
+    worker_send_task_events=True,
+    task_send_sent_event=True,
     beat_schedule={
         "scan-due-reminders": {
             "task": "app.worker.tasks.scan_due_reminders",
@@ -34,6 +38,13 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@signals.setup_logging.connect
+def _configure_logging(**_: object) -> None:
+    """Có hàm nghe signal này thì Celery không tự cấu hình log nữa → dùng chung định dạng."""
+    setup_logging()
+
 
 # `celery -A app.worker.celery_app` tìm biến tên `app` hoặc `celery`.
 app = celery_app

@@ -5,8 +5,9 @@ khi khởi động, thay vì chạy được một lúc rồi mới lỗi.
 """
 
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +27,9 @@ class Settings(BaseSettings):
     stuck_queued_minutes: int = 10
     max_send_attempts: int = 3
     cors_origins: list[str] = ["http://localhost:5173"]
+    log_format: Literal["text", "json"] = "text"
+    # Cổng riêng cho /metrics. Không để chung cổng API vì nginx chuyển mọi /api/* ra ngoài.
+    metrics_port: int | None = None
 
     # Telegram: không bắt buộc với API, nhưng bot sẽ dừng ngay nếu thiếu.
     telegram_bot_token: str | None = None
@@ -38,6 +42,17 @@ class Settings(BaseSettings):
     vapid_private_key: str | None = None
     # Push service (nhất là Apple) yêu cầu "sub" là mailto: hoặc https: của người vận hành.
     vapid_subject: str = "mailto:admin@example.com"
+
+    @field_validator("vapid_subject")
+    @classmethod
+    def _normalize_vapid_subject(cls, value: str) -> str:
+        """Điền email trần rất dễ xảy ra, mà lỗi chỉ lộ ra lúc gửi: tự thêm mailto:."""
+        value = value.strip()
+        if value.startswith(("mailto:", "https:")):
+            return value
+        if "@" in value:
+            return f"mailto:{value}"
+        raise ValueError("VAPID_SUBJECT must be an email, a mailto: link or an https: URL")
 
 
 @lru_cache

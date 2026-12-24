@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select
 
 from app import notifications, webpush
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.models import CHANNEL_WEBPUSH, NotificationChannel, NotificationLog
 
 APPLE = "https://web.push.apple.com/QGv1abc"
@@ -212,3 +212,22 @@ def test_gone_subscription_is_deleted_and_logged(db, alice):
     log = db.scalar(select(NotificationLog))
     assert log.status == "failed"
     assert "channel removed" in log.error
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("ops@example.org", "mailto:ops@example.org"),
+        ("mailto:ops@example.org", "mailto:ops@example.org"),
+        ("https://example.org", "https://example.org"),
+    ],
+)
+def test_vapid_subject_accepts_bare_email(monkeypatch, value: str, expected: str) -> None:
+    monkeypatch.setenv("VAPID_SUBJECT", value)
+    assert Settings().vapid_subject == expected
+
+
+def test_vapid_subject_rejects_garbage(monkeypatch) -> None:
+    monkeypatch.setenv("VAPID_SUBJECT", "admin")
+    with pytest.raises(ValueError, match="VAPID_SUBJECT"):
+        Settings()

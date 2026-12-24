@@ -1,0 +1,54 @@
+# `for`: điều kiện phải đúng liên tục chừng đó mới báo, tránh báo giả do chập chờn.
+groups:
+  - name: reminder
+    rules:
+      - alert: ReminderTre
+        expr: reminder_oldest_overdue_seconds > 60
+        for: 15s
+        labels: { severity: critical }
+        annotations:
+          summary: 'Có {{ with query "reminder_overdue" }}{{ . | first | value }}{{ end }} nhắc việc chưa gửi, trễ nhất {{ $value | humanizeDuration }}'
+          hint: Xem worker, beat và redis có đang chạy không.
+      - alert: KhongCoWorker
+        expr: celery_workers == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: Không có Celery worker nào đang chạy
+          hint: docker compose up -d worker
+      - alert: GuiThatBai
+        expr: sum(increase(reminder_notifications_total{status="failed"}[10m])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value | printf "%.0f" }} lần gửi thông báo thất bại trong 10 phút'
+          hint: Xem log thông báo trong web admin.
+
+  - name: he-thong
+    rules:
+      - alert: DichVuKhongTraLoi
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.job }} không trả lời'
+          hint: 'docker compose logs {{ $labels.job }}'
+      - alert: KhongDocDuocPostgres
+        expr: reminder_db_up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: Không đọc được Postgres
+          hint: docker compose logs postgres
+      - alert: KhoiDongLaiLienTuc
+        expr: changes(process_start_time_seconds{job=~"api|exporter"}[15m]) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $labels.job }} khởi động lại {{ $value }} lần trong 15 phút'
+          hint: 'docker compose logs {{ $labels.job }}'
+      - alert: OdiaSapDay
+        expr: min(node_filesystem_avail_bytes{fstype=~"ext4|xfs|btrfs"} / node_filesystem_size_bytes) < 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Ổ đĩa chỉ còn trống {{ $value | humanizePercentage }}'
+          hint: docker system df

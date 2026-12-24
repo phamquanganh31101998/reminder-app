@@ -1,0 +1,91 @@
+# Giám sát (Phase 6): Prometheus (số liệu) · Loki (log) · Grafana (xem) · Alertmanager (cảnh báo).
+# Chồng lên compose.yml, bật/tắt riêng:
+#
+#   docker compose -f compose.yml -f compose.monitoring.yml up -d
+#
+# Grafana: http://localhost:3001 (user admin, mật khẩu GRAFANA_ADMIN_PASSWORD trong .env)
+# Chỉ Grafana mở cổng, và chỉ mở cho chính máy này (127.0.0.1).
+
+services:
+  # Đọc Postgres + sự kiện Celery, xuất ra /metrics.
+  exporter:
+    extends:
+      file: compose.yml
+      service: worker
+    command: ["python", "-m", "app.exporter"]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    # Token đưa vào dạng file trong /run/secrets, không nằm trong file cấu hình được commit.
+    secrets: [telegram_bot_token, telegram_chat_id]
+
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./monitoring/loki.yml:/etc/loki/loki.yml:ro
+      - loki:/loki
+
+  # Gom log mọi container của stack này gửi vào Loki.
+  alloy:
+    image: grafana/alloy:v1.23.0
+    restart: unless-stopped
+    command: ["run", "--storage.path=/var/lib/alloy", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      # Ai đọc được docker.sock là điều khiển được Docker (kể cả gắn :ro). Chấp nhận được trên
+      # máy của mình; Alloy không mở cổng nào ra ngoài.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy:/var/lib/alloy
+
+  # CPU, RAM, ổ đĩa của máy chạy Docker (trên macOS là máy ảo Linux của Docker Desktop).
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    restart: unless-stopped
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes:
+      - /:/host:ro
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/reminder.json
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana:/var/lib/grafana
+
+secrets:
+  telegram_bot_token:
+    environment: TELEGRAM_BOT_TOKEN
+  telegram_chat_id:
+    environment: ALERT_TELEGRAM_CHAT_ID
+
+volumes:
+  prometheus:
+  loki:
+  alloy:
+  grafana:

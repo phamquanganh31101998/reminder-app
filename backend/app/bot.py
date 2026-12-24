@@ -14,6 +14,7 @@ import time
 from app import telegram
 from app.config import get_settings
 from app.db import get_sessionmaker
+from app.logs import setup_logging
 from app.telegram import LinkResult, TelegramError
 
 log = logging.getLogger("bot")
@@ -56,9 +57,7 @@ def handle_update(update: dict) -> None:
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    setup_logging()
     if not get_settings().telegram_bot_token:
         log.error("TELEGRAM_BOT_TOKEN is not set; bot cannot start")
         return 1
