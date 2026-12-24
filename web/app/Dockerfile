@@ -13,7 +13,12 @@ COPY . .
 RUN npm run build
 
 # nginx-unprivileged: chạy bằng user thường, nghe cổng 8080 thay vì 80.
-FROM nginxinc/nginx-unprivileged:1.29-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine AS runtime
+# Image nền ra bản mới chậm hơn bản vá của Alpine, nên tự cập nhật gói lúc build.
+# CI build stage này không dùng cache (no-cache-filters), nếu không sẽ giữ mãi bản vá cũ.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 8080

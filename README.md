@@ -178,6 +178,33 @@ npm run lint             # oxlint
 npm run build            # kiểm tra kiểu TypeScript + build
 ```
 
+## CI (Phase 2)
+
+Workflow: `.github/workflows/ci.yml`. Mọi thay đổi vào `master` đi qua PR; job `ci-ok` phải xanh mới merge được.
+
+| Job | Chạy khi | Làm gì |
+|---|---|---|
+| `changes` | luôn luôn | tìm phần có thay đổi (backend, web/admin, web/app) |
+| `backend` | backend đổi | ruff + pytest, với Postgres và Redis là service container |
+| `web` | web đổi | lint + build, mỗi app một job |
+| `image` | phần tương ứng đổi | build image, quét bằng Trivy (lỗi CRITICAL đã có bản vá → fail) |
+| `ci-ok` | luôn luôn | gom kết quả các job trên |
+| `publish` | chỉ trên master | build amd64 + arm64, đẩy lên GHCR |
+
+Trên `master` thì tất cả đều chạy, để commit nào cũng có đủ 3 image:
+
+```
+ghcr.io/phamquanganh31101998/reminder-app/{backend,admin,app}:sha-<commit>   # cố định, dùng để deploy
+ghcr.io/phamquanganh31101998/reminder-app/{backend,admin,app}:latest
+```
+
+Quy trình làm việc:
+
+```bash
+git switch -c ten-nhanh
+git push -u origin ten-nhanh     # rồi mở PR trên GitHub
+```
+
 ## Ghi chú thiết kế
 
 - **Postgres là nguồn sự thật.** Redis chỉ chở job. Mất Redis cũng không mất reminder:
@@ -234,6 +261,7 @@ web/app/               PWA người dùng (cấu trúc giống web/admin)
   public/sw.js         service worker: nhận push, hiện thông báo
   public/manifest.webmanifest
   src/push.ts          xin quyền, subscribe, gửi subscription lên API
+.github/workflows/ci.yml   CI: lint, test, quét image, đẩy lên GHCR (Phase 2)
 compose.yml            toàn bộ stack bằng Docker (Phase 1)
 compose.dev.yml        chỉ Postgres + Redis, dùng khi code ở máy
 .env.example           biến cho compose.yml
