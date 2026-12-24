@@ -1,0 +1,39 @@
+// Tìm container qua Docker, chỉ lấy container của stack này (máy có thể chạy project khác).
+discovery.docker "stack" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=reminder-stack"]
+  }
+}
+
+discovery.relabel "stack" {
+  targets = discovery.docker.stack.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "stack" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.stack.output
+  forward_to = [loki.process.stack.receiver]
+}
+
+loki.process "stack" {
+  // Log của backend là JSON: lấy "level" làm nhãn. Log dạng khác thì bỏ qua bước này.
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

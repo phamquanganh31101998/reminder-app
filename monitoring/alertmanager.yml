@@ -1,0 +1,19 @@
+route:
+  receiver: telegram
+  group_by: [alertname]
+  group_wait: 10s        # đợi một chút để gộp các cảnh báo cùng loại
+  group_interval: 1m
+  repeat_interval: 4h    # chưa sửa thì nhắc lại sau 4 giờ
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /run/secrets/telegram_bot_token
+        chat_id_file: /run/secrets/telegram_chat_id
+        send_resolved: true
+        parse_mode: ""   # chữ thường, khỏi lo ký tự đặc biệt làm hỏng tin
+        message: |-
+          {{ if eq .Status "firing" }}🔥 CẢNH BÁO{{ else }}✅ ĐÃ ỔN{{ end }}: {{ .GroupLabels.alertname }}
+          {{ range .Alerts }}{{ .Annotations.summary }}
+          {{ if eq .Status "firing" }}👉 {{ .Annotations.hint }}
+          {{ end }}{{ end }}

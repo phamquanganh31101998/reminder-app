@@ -205,6 +205,35 @@ git switch -c ten-nhanh
 git push -u origin ten-nhanh     # rồi mở PR trên GitHub
 ```
 
+## Giám sát (Phase 6)
+
+Prometheus (số liệu), Loki (log), Grafana (xem), Alertmanager (cảnh báo qua Telegram).
+Điền `GRAFANA_ADMIN_PASSWORD` và `ALERT_TELEGRAM_CHAT_ID` trong `.env`, rồi:
+
+```bash
+docker compose -f compose.yml -f compose.monitoring.yml up -d
+```
+
+Muốn gõ `docker compose up -d` như thường thì bỏ dấu `#` ở dòng `COMPOSE_FILE` trong `.env`.
+Mở Grafana ở http://localhost:3001 (user `admin`): trang chủ là dashboard của app.
+
+| Cảnh báo | Khi nào |
+|---|---|
+| `ReminderTre` | có reminder tới giờ quá 1 phút mà chưa gửi |
+| `KhongCoWorker` | không có Celery worker nào chạy trong 1 phút |
+| `GuiThatBai` | hơn 3 lần gửi thất bại trong 10 phút |
+| `DichVuKhongTraLoi`, `KhongDocDuocPostgres` | API/exporter/node-exporter hoặc Postgres chết |
+| `KhoiDongLaiLienTuc`, `OdiaSapDay` | khởi động lại > 3 lần/15 phút, ổ đĩa còn < 10% |
+
+Thử cảnh báo: `docker compose stop worker`, tạo reminder đến hạn ngay, đợi khoảng 2 phút.
+Tìm log trong Grafana → Explore → Loki, ví dụ `{service="worker"} | json | level="warning"`.
+
+- **Độ trễ đo từ Postgres** (tiến trình `exporter`), không do worker tự báo: worker chết thì
+  không báo được gì, mà đó chính là lúc cần cảnh báo.
+- **`/metrics` ở cổng riêng 9100**, không lộ ra ngoài qua nginx (`/api/metrics` trả 404).
+- Prometheus giữ số liệu 15 ngày, Loki giữ log 7 ngày.
+- Alertmanager chạy cùng máy: cả máy chết thì không ai báo. Cần thêm nơi kiểm tra từ bên ngoài.
+
 ## Ghi chú thiết kế
 
 - **Postgres là nguồn sự thật.** Redis chỉ chở job. Mất Redis cũng không mất reminder:
@@ -243,6 +272,8 @@ backend/
     notifications.py   quét reminder đến hạn, gửi, retry, log
     telegram.py        gọi Telegram Bot API, liên kết tài khoản
     webpush.py         gửi Web Push (VAPID, mã hoá), kiểm tra endpoint
+    exporter.py        số liệu cho Prometheus (reminder trễ, Celery)
+    logs.py            định dạng log (text khi code, JSON trong Docker)
     worker/            Celery app + tasks
     bot.py             tiến trình Telegram bot (long polling)
     cli.py             create-admin, seed-defaults, gen-vapid
@@ -263,6 +294,8 @@ web/app/               PWA người dùng (cấu trúc giống web/admin)
   src/push.ts          xin quyền, subscribe, gửi subscription lên API
 .github/workflows/ci.yml   CI: lint, test, quét image, đẩy lên GHCR (Phase 2)
 compose.yml            toàn bộ stack bằng Docker (Phase 1)
+compose.monitoring.yml Prometheus, Grafana, Loki, Alertmanager (Phase 6)
+monitoring/            cấu hình giám sát, luật cảnh báo, dashboard
 compose.dev.yml        chỉ Postgres + Redis, dùng khi code ở máy
 .env.example           biến cho compose.yml
 ```

@@ -17,6 +17,8 @@ dependencies = [
     "redis>=5.2",
     "httpx>=0.28",
     "pywebpush>=2.5.0",
+    "prometheus-client>=0.27",
+    "prometheus-fastapi-instrumentator>=8.1",
 ]
 
 [dependency-groups]

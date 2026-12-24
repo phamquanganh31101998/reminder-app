@@ -1,22 +1,36 @@
 """FastAPI app.  Chạy dev:  uvicorn app.main:app --reload"""
 
-import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import redis
 from fastapi import FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from prometheus_client import start_http_server
+from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import text
 
 from app.api import admin, auth, me
 from app.config import get_settings
 from app.db import get_engine
+from app.logs import setup_logging
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+setup_logging()
 
 # Đọc config ngay khi import: thiếu biến môi trường thì dừng luôn (fail fast).
 settings = get_settings()
 
-app = FastAPI(title="Reminder App API", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if settings.metrics_port:
+        start_http_server(settings.metrics_port)
+    yield
+
+
+app = FastAPI(title="Reminder App API", version="0.1.0", lifespan=lifespan)
+# Đếm request, đo thời gian theo từng route (nhãn là mẫu /users/{id}, không phải id thật).
+Instrumentator(excluded_handlers=["/healthz", "/readyz"]).instrument(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
